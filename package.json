@@ -1,0 +1,20 @@
+{
+  "name": "baiyang-translate",
+  "version": "1.0.0",
+  "private": false,
+  "description": "白阳翻译 — 白鲸和阳光两个智能体的孩子。把德/英/法/日/韩的思考链自动翻成中文，走免费 Bing 通道，不需要 API 密钥。",
+  "type": "module",
+  "license": "MIT",
+  "keywords": ["deepseek-harness", "dsh", "dsh-plugin", "translation", "thinking-chain", "bing"],
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": ["index.js", "client.js", "cordis.patch.yml", "locale/*.json", "icon.svg", "README.md", "LICENSE"],
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": { "platform": "web", "immediately": true }
+  }
+}
