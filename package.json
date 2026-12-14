@@ -1,11 +1,11 @@
 {
   "name": "baiyang-translate",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": false,
-  "description": "白阳翻译 — 白鲸和阳光两个智能体的孩子。把德/英/法/日/韩的思考链自动翻成中文，走免费 Bing 通道，不需要 API 密钥。",
+  "description": "白阳翻译 — 白鲸和阳光两个智能体的孩子。把德/英/法/日/韩的思考链和回答自动翻成中文，走免费通道（Google 免费端点为主，MyMemory 备用，Bing 兜底），不需要 API 密钥；Host 层以「【思考】」显示中文思考内容。",
   "type": "module",
   "license": "MIT",
-  "keywords": ["deepseek-harness", "dsh", "dsh-plugin", "translation", "thinking-chain", "bing"],
+  "keywords": ["deepseek-harness", "dsh", "dsh-plugin", "translation", "thinking-chain", "google-translate"],
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",

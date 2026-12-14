@@ -2,7 +2,9 @@ import { execFile } from 'node:child_process';
 
 /**
  * 白阳翻译 — thinking-chain -> Chinese translation.
- * Transport: Bing's public web endpoint (free, no key). No third-party code.
+ * Transport: Google free translate endpoint (clients5.google.com/translate_a/t)
+ * as primary, MyMemory second, Bing's public web endpoint as fallback. No key,
+ * no third-party code.
  */
 
 export const name = 'baiyang-translate';
@@ -10,6 +12,8 @@ export const inject = ['tools', 'webServer'];
 
 const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
 const HOME = 'https://www.bing.com';
+const GOOGLE_ENDPOINT = 'https://clients5.google.com/translate_a/t';
+const MYMEMORY_ENDPOINT = 'https://api.mymemory.translated.net/get';
 const SESSION_TTL = 50 * 60 * 1000;
 const MAX_CHUNK = 240;
 
@@ -90,24 +94,101 @@ async function translateChunk(s, piece, to) {
   return { text: tr.text, detected: first.detectedLanguage && first.detectedLanguage.language };
 }
 
+function googleLang(target) {
+  const t = String(target || 'zh-CN').trim();
+  if (/^zh/i.test(t)) return /TW|Hant/i.test(t) ? 'zh-TW' : 'zh-CN';
+  return t;
+}
+
+async function translateChunkGoogle(piece, lang) {
+  // clients5 dict-chrome-ex: free, no key, returns [["译文","en"]]
+  const url = GOOGLE_ENDPOINT + '?client=dict-chrome-ex&sl=auto&tl=' + encodeURIComponent(lang) +
+    '&q=' + encodeURIComponent(piece);
+  const raw = await curl(['-sS', '--max-time', '10', '-A', UA, url]);
+  let data;
+  try { data = JSON.parse(raw); } catch { throw new Error('google non-JSON response'); }
+  if (!Array.isArray(data)) throw new Error('google unexpected response');
+  const first = Array.isArray(data[0]) ? data[0] : null;
+  const text = first && typeof first[0] === 'string' ? first[0] : '';
+  if (!text.trim()) throw new Error('google empty translation');
+  return { text, detected: first && typeof first[1] === 'string' ? first[1] : null };
+}
+
+async function translateChunkMyMemory(piece, lang) {
+  // MyMemory: free anonymous endpoint, returns responseData.translatedText
+  const src = /^zh/i.test(lang) ? 'Autodetect|zh-CN' : ('Autodetect|' + lang);
+  const url = MYMEMORY_ENDPOINT + '?q=' + encodeURIComponent(piece) + '&langpair=' + encodeURIComponent(src);
+  const raw = await curl(['-sS', '--max-time', '12', '-A', UA, url]);
+  let data;
+  try { data = JSON.parse(raw); } catch { throw new Error('mymemory non-JSON response'); }
+  const rd = data && data.responseData;
+  const text = rd && typeof rd.translatedText === 'string' ? rd.translatedText : '';
+  if (!text.trim()) throw new Error('mymemory empty translation');
+  return { text, detected: rd.detectedLanguage || null };
+}
+
+/**
+ * Translate through the free Google endpoint first; fall back to Bing only if
+ * Google fails, so a single provider outage does not break translation.
+ */
 export async function translateText(text, target = 'zh-CN') {
   const source = String(text == null ? '' : text);
-  if (!source.trim()) return { ok: true, translated: '', detected: null, provider: 'bing', ms: 0, skipped: true };
+  if (!source.trim()) return { ok: true, translated: '', detected: null, provider: 'google', ms: 0, skipped: true };
   const started = Date.now();
-  const s = await getSession();
-  const to = targetCode(target);
-  let translated = '';
-  let detected = null;
-  for (const chunk of splitChunks(source)) {
-    const lead = /^(\s*)/.exec(chunk)[1];
-    const tail = /(\s*)$/.exec(chunk)[1];
-    const piece = chunk.trim();
-    if (!piece) { translated += chunk; continue; }
-    const r = await translateChunk(s, piece, to);
-    detected = detected || r.detected || null;
-    translated += lead + r.text + tail;
+  const chunks = splitChunks(source);
+  // Primary: Google translate (free, no key)
+  try {
+    const lang = googleLang(target);
+    let translated = '';
+    let detected = null;
+    for (const chunk of chunks) {
+      const lead = /^(\s*)/.exec(chunk)[1];
+      const tail = /(\s*)$/.exec(chunk)[1];
+      const piece = chunk.trim();
+      if (!piece) { translated += chunk; continue; }
+      const r = await translateChunkGoogle(piece, lang);
+      detected = detected || r.detected || null;
+      translated += lead + r.text + tail;
+    }
+    return { ok: true, translated, detected, provider: 'google', target: lang, ms: Date.now() - started };
+  } catch (googleError) {
+    // Fallback 2: MyMemory (free anonymous endpoint)
+    try {
+      const lang = googleLang(target);
+      let translated = '';
+      let detected = null;
+      for (const chunk of chunks) {
+        const lead = /^(\s*)/.exec(chunk)[1];
+        const tail = /(\s*)$/.exec(chunk)[1];
+        const piece = chunk.trim();
+        if (!piece) { translated += chunk; continue; }
+        const r = await translateChunkMyMemory(piece, lang);
+        detected = detected || r.detected || null;
+        translated += lead + r.text + tail;
+      }
+      return { ok: true, translated, detected, provider: 'mymemory', target: lang, ms: Date.now() - started, googleError: String(googleError && googleError.message || googleError) };
+    } catch (mymemoryError) {
+      // Fallback 3: Bing (last resort)
+      try {
+        const s = await getSession();
+        const to = targetCode(target);
+        let translated = '';
+        let detected = null;
+        for (const chunk of chunks) {
+          const lead = /^(\s*)/.exec(chunk)[1];
+          const tail = /(\s*)$/.exec(chunk)[1];
+          const piece = chunk.trim();
+          if (!piece) { translated += chunk; continue; }
+          const r = await translateChunk(s, piece, to);
+          detected = detected || r.detected || null;
+          translated += lead + r.text + tail;
+        }
+        return { ok: true, translated, detected, provider: 'bing', target: to, ms: Date.now() - started, googleError: String(googleError && googleError.message || googleError), mymemoryError: String(mymemoryError && mymemoryError.message || mymemoryError) };
+      } catch (bingError) {
+        throw new Error('google failed (' + String(googleError && googleError.message || googleError) + '); mymemory failed (' + String(mymemoryError && mymemoryError.message || mymemoryError) + '); bing failed (' + String(bingError && bingError.message || bingError) + ')');
+      }
+    }
   }
-  return { ok: true, translated, detected, provider: 'bing', target: to, ms: Date.now() - started };
 }
 
 function looksForeign(text) {
@@ -125,12 +206,32 @@ function looksForeign(text) {
 export function wrapLlmStream(source, translate = translateText) {
   return (async function* wrapped() {
     const buffers = new Map();
-    const flush = function* () {
+    let thinkHeaderSent = false;
+    let thinkOpen = false;
+    const translatePiece = async (text) => {
+      if (!looksForeign(text)) return text;
+      try {
+        const r = await translate(text, 'zh-CN');
+        if (r && r.ok && r.translated) return r.translated;
+      } catch (_error) { /* keep original on failure */ }
+      return text;
+    };
+    // Reasoning is re-emitted into the visible text stream with a 「思考」
+    // header, because the iOS native UI does not render reasoning-delta blocks.
+    const flush = async function* () {
       for (const [index, buffer] of buffers) {
         if (buffer.pending) {
           const rest = buffer.pending;
           buffer.pending = '';
-          yield { type: buffer.type, index, text: rest };
+          if (buffer.type === 'reasoning-delta') {
+            const out = await translatePiece(rest);
+            const prefix = thinkHeaderSent ? '' : '【思考】\n';
+            thinkHeaderSent = true;
+            thinkOpen = true;
+            yield { type: 'text-delta', index, text: prefix + out };
+          } else {
+            yield { type: buffer.type, index, text: rest };
+          }
         }
       }
     };
@@ -140,6 +241,10 @@ export function wrapLlmStream(source, translate = translateText) {
         yield chunk;
         continue;
       }
+      if (chunk.type === 'text-delta' && thinkOpen) {
+        thinkOpen = false;
+        yield { type: 'text-delta', index: chunk.index, text: '\n\n' };
+      }
       const buffer = buffers.get(chunk.index) || { type: chunk.type, pending: '' };
       buffer.type = chunk.type;
       buffer.pending += String(chunk.text == null ? '' : chunk.text);
@@ -147,16 +252,15 @@ export function wrapLlmStream(source, translate = translateText) {
       buffer.pending = remainder;
       buffers.set(chunk.index, buffer);
       for (const segment of segments) {
-        let out = segment;
-        if (looksForeign(segment)) {
-          try {
-            const r = await translate(segment, 'zh-CN');
-            if (r && r.ok && r.translated) out = r.translated;
-          } catch (_error) {
-            out = segment;
-          }
+        const out = await translatePiece(segment);
+        if (chunk.type === 'reasoning-delta') {
+          const prefix = thinkHeaderSent ? '' : '【思考】\n';
+          thinkHeaderSent = true;
+          thinkOpen = true;
+          yield { type: 'text-delta', index: chunk.index, text: prefix + out };
+        } else {
+          yield { type: chunk.type, index: chunk.index, text: out };
         }
-        yield { type: chunk.type, index: chunk.index, text: out };
       }
     }
     yield* flush();
@@ -201,12 +305,13 @@ export function apply(ctx) {
           for (const segment of segments) {
             try {
               const r = await translateText(segment, target);
-              results.push({ ok: true, source: segment, translated: r.translated, detected: r.detected });
+              results.push({ ok: true, source: segment, translated: r.translated, detected: r.detected, provider: r.provider });
             } catch (error) {
               results.push({ ok: false, source: segment, error: error instanceof Error ? error.message : String(error) });
             }
           }
-          send(res, 200, { ok: true, provider: 'bing', results });
+          const provider = (results.find(r => r.provider) || {}).provider || 'google';
+          send(res, 200, { ok: true, provider, results });
         } catch (error) {
           send(res, 400, { ok: false, error: error instanceof Error ? error.message : String(error) });
         }
@@ -216,7 +321,7 @@ export function apply(ctx) {
 
   return ctx.tools.register({
     name: 'cot_translate',
-    description: 'Translates text into Chinese through the free Bing endpoint, used by the thinking-chain translation plugin.',
+    description: 'Translates text into Chinese through the free Google endpoint (clients5.google.com/translate_a/t), falling back to MyMemory then Bing; used by the thinking-chain translation plugin.',
     parameters: {
       type: 'object',
       additionalProperties: false,

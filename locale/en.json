@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Baiyang Translate",
-    "description": "Translates German, English, French, Japanese and Korean thinking chains into Chinese through the free Bing endpoint, without any API key."
+    "description": "Translates German, English, French, Japanese and Korean thinking chains into Chinese through a free channel (Google free endpoint first, MyMemory second, Bing fallback), without any API key."
   }
 }
